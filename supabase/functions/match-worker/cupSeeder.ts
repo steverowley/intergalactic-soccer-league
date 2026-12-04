@@ -197,7 +197,7 @@ async function getLeagueStandings(
  *                        Celestial = [1,2,3]; Shield = [4,5,6].
  * @returns               12 BracketTeam rows with seeds 1..12. League #1
  *                        finishers occupy seeds 1..4 (one per league); league
- *                        #2 finishers occupy seeds 5..8; etc. — interleaving
+ *                        #2 finishers occupy seeds 5..8; and so on. The interleaving
  *                        ensures league strength is balanced across the
  *                        bracket halves.
  */
@@ -448,11 +448,11 @@ async function seedOneCup(
  * WHY: the seeder used to read a hardcoded list of Season-1 league UUIDs, so it
  * only ever worked for Season 1. Season 2+ competitions get fresh random UUIDs
  * (see seasonRollover.ts), so we resolve them dynamically by
- * `(season_id, type='league')` and re-impose the canonical league order — the
+ * `(season_id, type='league')` and re-impose the canonical league order: the
  * downstream qualifier interleaving depends on that order, NOT on row order.
  *
  * Any competition whose `league_id` is not one of the four canonical slugs is
- * dropped (defensive — keeps a stray row from skewing the seeds). Returns []
+ * dropped (defensive: keeps a stray row from skewing the seeds). Returns []
  * on DB error or empty result so the caller degrades gracefully.
  *
  * Exported for unit testing (no live DB exists for the worker path).
@@ -498,7 +498,7 @@ export async function resolveSeasonLeagueCompIds(
  *
  * WHY name-matching (not a hardcoded UUID): Season 2+ cup rows carry fresh
  * random UUIDs but a stable, name-derived label. seasonRollover names them
- * `Celestial Cup — Season N` / `Solar Shield — Season N`; Season 1 uses the
+ * `Celestial Cup: Season N (YYYY)` / `Solar Shield: Season N (YYYY)`; Season 1 uses the
  * bare `Celestial Cup` / `Solar Shield`. Substring matching covers both.
  *
  * A name containing "Celestial" maps to `celestialId`; a name containing
@@ -571,7 +571,7 @@ function unresolvedCupResult(): SeedCupResult {
  *
  * If a cup competition cannot be resolved for the season, that tier returns an
  * {@link unresolvedCupResult} (a `no_qualifiers` row, logged) instead of
- * crashing — the other tier still seeds.
+ * crashing; the other tier still seeds.
  *
  * @param db        Injected Supabase client.
  * @param seasonId  Season UUID (used to resolve competitions + as the draw salt).
@@ -590,7 +590,7 @@ export async function seedCupCompetitions(
   const celestialQualifiers = buildQualifierSeeding(allStandings, [1, 2, 3]);
   const solarShieldQualifiers = buildQualifierSeeding(allStandings, [4, 5, 6]);
 
-  // Resolve THIS season's cup competitions by name — fresh UUIDs each season.
+  // Resolve THIS season's cup competitions by name (fresh UUIDs each season).
   const { celestialId, shieldId } = await resolveSeasonCupCompIds(db, seasonId);
 
   if (celestialId === null) {

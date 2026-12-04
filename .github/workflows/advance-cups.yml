@@ -1,0 +1,54 @@
+# Move a season's cups forward by hand (Actions tab -> Advance cups -> Run
+# workflow). Runs scripts/advance-cups.ts with the service-role secret.
+#
+# The match worker advances a cup after every cup result, so this is only for
+# a cup with no result left to trigger it, such as Season 2's cups, which
+# froze on level ties before penalty shootouts existed. Dry run by default:
+# it prints the shootouts it would decide and the fixtures it would create.
+# Tick "apply" to write them.
+name: Advance cups
+
+on:
+  workflow_dispatch:
+    inputs:
+      season_id:
+        description: 'UUID of the season whose cups to advance'
+        type: string
+        required: true
+      apply:
+        description: 'Write the changes (leave unticked for a dry run)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advance-cups
+  cancel-in-progress: false
+
+jobs:
+  advance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Advance cups
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SEASON_ID: ${{ inputs.season_id }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          args=(--season="$SEASON_ID")
+          if [ "$APPLY" = "true" ]; then args+=(--apply); fi
+          npx tsx scripts/advance-cups.ts "${args[@]}"
