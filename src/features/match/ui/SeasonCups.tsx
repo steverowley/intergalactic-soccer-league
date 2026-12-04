@@ -30,13 +30,16 @@ function scoreText(tie: SeasonCupTie): string {
   return `${tie.homeScore}-${tie.awayScore}`;
 }
 
-/** The line under a tie: how it was won, or that it is still to be played. */
+/** The line under a tie: who won it on penalties, or that it is still to be played. */
 function tieNote(tie: SeasonCupTie): string | null {
   if (tie.shootout && tie.winnerTeamId) {
     const winnerHome = tie.winnerTeamId === tie.homeTeamId;
     const w = winnerHome ? tie.shootout.home : tie.shootout.away;
     const l = winnerHome ? tie.shootout.away : tie.shootout.home;
-    return `Won ${w}-${l} on penalties`;
+    // Name the winner: "Won 3-2 on penalties" alone leaves the reader to
+    // work out who from which name is brighter.
+    const name = winnerHome ? tie.homeName : tie.awayName;
+    return name ? `${name} won ${w}-${l} on penalties` : `Won ${w}-${l} on penalties`;
   }
   if (tie.winnerTeamId) return null;
   if (tie.matchId) return 'Still to play';
