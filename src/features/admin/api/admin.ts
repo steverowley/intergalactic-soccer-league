@@ -613,7 +613,7 @@ export interface CompleteMatchManuallyResult {
 /**
  * Manually mark a match as `completed`, write the final scores, and emit
  * `match.completed` on the in-app event bus so the standard side-effect
- * listeners fire (`WagerSettlementListener`, `CupRoundAdvancerListener`,
+ * listeners fire (`WagerSettlementListener`,
  * `RefereeNarrativeListener`, `MemoryWriteListener`).
  *
  * Used by the admin Fixture Browser's per-row "Complete" affordance so an
@@ -647,7 +647,7 @@ export interface CompleteMatchManuallyResult {
  *   We only emit the bus event after the RPC resolves successfully.  Any
  *   RAISE EXCEPTION inside the function (validation, missing row, cup-draw,
  *   stale row) surfaces as a thrown error and short-circuits the emit —
- *   keeping the WagerSettlementListener and CupRoundAdvancerListener from
+ *   keeping the bus listeners from
  *   firing for a write that never committed.
  *
  * ERRORS

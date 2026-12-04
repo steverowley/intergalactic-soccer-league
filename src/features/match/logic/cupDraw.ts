@@ -27,6 +27,12 @@
 //   bracketSize=4  → Semi Final, Final
 //   bracketSize=8  → Quarter Final, Semi Final, Final
 //   bracketSize=16 → Round of 16, Quarter Final, Semi Final, Final
+//   A first round with byes is the 'First Round' (12 entrants: First Round
+//   of 4 matches, then Quarter Final, Semi Final, Final).
+//
+// PROGRESS: what happens after the draw (deciding each tie, a shootout for a
+// level match, slotting winners forward, scheduling, the champion) lives in
+// cupProgress.ts, which reads and returns this same StoredBracket shape.
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -82,9 +88,34 @@ export interface StoredBracketMatch {
   match_db_id: string | null;
   /**
    * Winner team_id once the match is completed, or null if still to be played.
-   * Set by `advanceCupRound` after match.completed fires.
+   * Set by `progressBracket` (cupProgress.ts) once the match row is completed.
    */
   winner_team_id: string | null;
+  /**
+   * How the tie was settled: 'score' when the 90 minutes produced a winner,
+   * 'penalties' when the match ended level and the shootout decided it.
+   * Absent on brackets written before the shootout existed.
+   */
+  decided_by?: 'score' | 'penalties' | null;
+  /** The shootout, when `decided_by` is 'penalties'. */
+  shootout?: Shootout | null;
+}
+
+/**
+ * A penalty shootout that settled a level knockout match. Kicks are in the
+ * order each side took them; `first` is the side that kicked first.
+ */
+export interface Shootout {
+  /** Penalties scored by the home side. */
+  home: number;
+  /** Penalties scored by the away side. */
+  away: number;
+  /** Side that took the first kick (decided by the toss). */
+  first: 'home' | 'away';
+  /** Each home kick in order: true = scored. */
+  home_kicks: boolean[];
+  /** Each away kick in order: true = scored. */
+  away_kicks: boolean[];
 }
 
 /**
@@ -115,10 +146,25 @@ export interface StoredBracket {
    * Determines how many byes are awarded and how rounds are named.
    */
   bracket_size: number;
-  /** Total matches across all rounds: bracket_size - 1. */
+  /**
+   * Total matches across all rounds: entrants - 1 (every match knocks out
+   * exactly one club, and all but the winner are knocked out).
+   */
   total_matches: number;
   /** All rounds in chronological order (index 0 = first playable round). */
   rounds: StoredBracketRound[];
+  /** The cup winner once the Final is decided; absent or null before. */
+  champion_team_id?: string | null;
+  /**
+   * Gap between kickoffs within one cup round (ms). Stored with the bracket so
+   * every later round uses the stagger the cup was seeded with.
+   */
+  kickoff_stagger_ms?: number;
+  /**
+   * Offset of this cup's first kickoff after the matchday time (ms), so the
+   * two cups interleave instead of kicking off at the same instant.
+   */
+  kickoff_offset_ms?: number;
 }
 
 // ── Internal slot reference ───────────────────────────────────────────────────
@@ -159,10 +205,17 @@ function makeBracketSeeds(size: number): number[] {
 /**
  * Derive a human-readable round name from position within the bracket.
  *
+ * A round with byes (fewer matches than a full round at that level, which can
+ * only be the first round) is the 'First Round': with 12 entrants only 8 clubs
+ * play it while the top 4 seeds wait in the Quarter Finals, so calling it the
+ * 'Round of 16' (4 matches) read as a broken bracket.
+ *
  * @param roundNumber   1-indexed round (1 = first playable round).
  * @param bracketSize   The total bracket size (power of 2).
+ * @param hasByes       True when some clubs skip this round on a bye.
  */
-function getRoundName(roundNumber: number, bracketSize: number): string {
+function getRoundName(roundNumber: number, bracketSize: number, hasByes: boolean): string {
+  if (hasByes) return 'First Round';
   // Total playable rounds = log2(bracketSize).
   // Rounds are named from the Final backwards.
   const totalRounds = Math.log2(bracketSize);
@@ -273,7 +326,7 @@ export function drawSingleElim(
     if (roundMatches.length > 0) {
       rounds.push({
         round_number: roundNumber,
-        name: getRoundName(roundNumber, bracketSize),
+        name: getRoundName(roundNumber, bracketSize, roundMatches.length < currentLevel.length / 2),
         matches: roundMatches,
       });
     }
@@ -301,9 +354,10 @@ export function drawSingleElim(
 
   return {
     bracket_size:  bracketSize,
-    // A full single-elimination bracket with bracketSize leaves has
-    // bracketSize - 1 total matches (regardless of byes).
-    total_matches: bracketSize - 1,
+    // Every match knocks out one club and all but the winner go out, so n
+    // entrants play n - 1 matches. (This used to say bracketSize - 1, which
+    // counted the byes as matches: 15 for a 12-club cup that plays 11.)
+    total_matches: n - 1,
     rounds:        renumbered,
   };
 }

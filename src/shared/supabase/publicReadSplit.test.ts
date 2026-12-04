@@ -54,7 +54,7 @@ const DIRECT_PUBLIC_READS: Readonly<Record<string, string>> = {
   'features/agents/ui/MemoryWriteListener.tsx#onSeasonEnded':       'memory writer pipeline (bus event, then insert)',
   'features/entities/api/refereeNarrativeWriter.ts#fetchRefereeSnapshot': 'referee narrative writer (read then insert)',
   'features/match/api/cupSeeder.ts#getLeagueStandings':        'cup seeder (service pipeline, writes the bracket)',
-  'features/match/api/cupSeeder.ts#insertCupMatch':            'cup seeder (idempotency re-read after insert)',
+  'features/match/api/cupSeeder.ts#readCupMatches':            'cup seeder (every row of the cup, read before writing the bracket)',
   'features/match/api/cupSeeder.ts#readBracket':               'cup seeder (read-modify-write of the bracket)',
   'features/match/api/cupSeeder.ts#resolveSeasonLeagueCompIds': 'cup seeder (service pipeline)',
   'features/match/api/cupSeeder.ts#resolveSeasonCupCompIds':   'cup seeder (service pipeline)',

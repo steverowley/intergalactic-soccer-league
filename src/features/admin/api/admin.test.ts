@@ -509,9 +509,9 @@ describe('completeMatchManually', () => {
   });
 
   // ── Cup-draw guard ────────────────────────────────────────────────────────
-  // Knockout brackets refuse to advance on tied scorelines (see
-  // CupRoundAdvancerListener).  These two cases prove the admin path
-  // mirrors that rule: tied input on a cup match throws before the UPDATE,
+  // The admin RPC refuses a tied scoreline on a cup match (the worker settles
+  // a level cup tie by shootout; the manual path asks for a decisive score).
+  // Tied input on a cup match throws before the UPDATE,
   // while tied input on a league match flows through unchanged (league
   // draws are legal under standard 3-1-0 points scoring).
   it('rejects a tied scoreline on a cup match without touching the DB or bus', async () => {

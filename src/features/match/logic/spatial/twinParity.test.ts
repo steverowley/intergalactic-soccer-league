@@ -22,11 +22,13 @@
 //   2. Two further pure-logic twins (cupDraw, simEvent) that are
 //      code-identical but carry differing header prose — guarded with a
 //      code-only comparison (full-line comments stripped, code kept verbatim).
-//   The remaining same-named worker files (cupSeeder, interferenceResolver,
+//   The remaining same-named worker files (interferenceResolver,
 //   shadowDistribution) have genuinely DIVERGED beyond comments — some
 //   legitimately (Deno-specific Supabase-client imports), some cosmetically —
 //   so they are NOT pure twins and are deliberately excluded here rather than
 //   force-aligned. Reconciling them is a separate task. See #547.
+//   cupSeeder was reconciled: the worker copy is regenerated from src and
+//   guarded at the end of this file (type imports swapped for aliases).
 //
 //   `random` used to be guarded here. The worker copy had no importer anywhere
 //   in `supabase/functions/` — the worker's spatial engine uses `spatial/rng.ts`
@@ -102,6 +104,19 @@ const CODE_TWINS: ReadonlyArray<{ name: string; src: string; worker: string }> =
     name: 'cupDraw',
     src: 'src/features/match/logic/cupDraw.ts',
     worker: 'supabase/functions/match-worker/cupDraw.ts',
+  },
+  {
+    // Cup progress: deciding ties (shootout for a level match), slotting
+    // winners forward, scheduling and the champion. The worker runs it.
+    name: 'cupProgress',
+    src: 'src/features/match/logic/cupProgress.ts',
+    worker: 'supabase/functions/match-worker/cupProgress.ts',
+  },
+  {
+    // The league's matchday time (12:00 UTC); cup kickoffs anchor to it.
+    name: 'matchdayTime',
+    src: 'src/features/match/logic/matchdayTime.ts',
+    worker: 'supabase/functions/match-worker/matchdayTime.ts',
   },
   {
     name: 'grammar',
@@ -180,4 +195,34 @@ describe('pure-logic src ↔ match-worker twin parity, code-only (#547)', () => 
       expect(normaliseCodeOnly(workerSource)).toBe(normaliseCodeOnly(srcSource));
     });
   }
+});
+
+// ── cupSeeder: code-identical apart from the Supabase type imports ────────────
+// The worker cupSeeder is the src copy with its two type-only imports (the
+// typed Supabase client and the generated database types, which Deno cannot
+// resolve) replaced by local aliases. Everything else must match, so the cup
+// pipeline the worker runs is the one the src tests exercise.
+
+/** The src import lines and the worker alias lines that stand in for them. */
+const SEEDER_TYPE_SWAP: ReadonlyArray<[string, string]> = [
+  ["import type { IslSupabaseClient } from '@shared/supabase/client';", 'type IslSupabaseClient = any;'],
+  ["import type { Json, TablesUpdate } from '@/types/database';", 'type Json = unknown;\ntype TablesUpdate<_T extends string> = Record<string, unknown>;'],
+  // The worker keeps the pure modules beside it rather than under logic/.
+  ["from '../logic/cupDraw';", "from './cupDraw';"],
+  ["from '../logic/cupProgress';", "from './cupProgress';"],
+];
+
+describe('cupSeeder src ↔ match-worker parity (type imports swapped for aliases)', () => {
+  it('cupSeeder.ts is code-identical once the type imports are swapped', () => {
+    let srcCode = normaliseCodeOnly(readFileSync(resolve(ROOT, 'src/features/match/api/cupSeeder.ts'), 'utf8'));
+    for (const [from, to] of SEEDER_TYPE_SWAP) {
+      expect(srcCode).toContain(from);
+      srcCode = srcCode.replace(from, to);
+    }
+    const workerCode = normaliseCodeOnly(
+      readFileSync(resolve(ROOT, 'supabase/functions/match-worker/cupSeeder.ts'), 'utf8'),
+    );
+    // If this fails, edit the src copy and regenerate the worker copy from it.
+    expect(workerCode).toBe(srcCode);
+  });
 });

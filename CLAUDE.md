@@ -384,10 +384,12 @@ default setup).
    authenticated-write policy in migration `0030`. Admin destructive RPCs check `profiles.is_admin`
    server-side — the client `/admin` gate is cosmetic.)
 
-5. **Event bus for cross-feature side effects.** Exactly four listeners are mounted in `src/main.tsx`:
-   `match.completed` → **WagerSettlementListener**, **CupRoundAdvancerListener**,
-   **RefereeNarrativeListener**, **MemoryWriteListener**; `season.ended` and `architect.intervened` →
-   **MemoryWriteListener**. (Season enactment is **not** a bus listener — `SeasonEnactmentListener` was
+5. **Event bus for cross-feature side effects.** Two listeners are mounted in `src/main.tsx`:
+   `match.completed` → **RefereeNarrativeListener**, **MemoryWriteListener**; `season.ended` and
+   `architect.intervened` → **MemoryWriteListener**. (Wager settlement and cup advancement run only in
+   the match worker: the browser WagerSettlementListener went in #557, and the browser
+   CupRoundAdvancerListener was removed because RLS refused its writes and it knew only Season 1's
+   cups; the worker's `advanceCupBracket` carries every cup to its Final.) (Season enactment is **not** a bus listener: `SeasonEnactmentListener` was
    removed in #372 because mounting it per-browser caused a race over non-idempotent mutations.
    Enactment now runs via the admin-triggered `triggerSeasonEnactment` / `triggerElectionNight` paths.)
    Note: in

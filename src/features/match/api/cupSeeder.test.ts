@@ -1,9 +1,10 @@
 // ── cupSeeder tests ──────────────────────────────────────────────────────────
 // Two concerns live here:
 //
-//   1. (#569) Cup fixture SCHEDULING — kickoffs are anchored to real wall-clock
-//      time so the match-worker's `scheduled_at <= now()` claim can always reach
-//      them (the year-2600 dates froze both cups at the Round of 16 forever).
+//   1. Cup fixture SCHEDULING: the First Round kicks off at the league's
+//      matchday time (12:00 UTC) on the next matchday at least 6 hours away,
+//      staggered 15 minutes per tie with the two cups interleaved (#569 kept
+//      kickoffs in real time; this anchors them to the matchday time).
 //
 //   2. (#568 follow-up) Season-GENERALISED seeding — `seedCupCompetitions` must
 //      work for ANY season, not just Season 1. It used to read hardcoded S1
@@ -17,41 +18,12 @@
 import { describe, it, expect } from 'vitest';
 
 import {
-  cupR1KickoffIso,
-  cupNextRoundKickoffIso,
   resolveSeasonLeagueCompIds,
   resolveSeasonCupCompIds,
   seedCupCompetitions,
 } from './cupSeeder';
 
-const HOUR = 60 * 60 * 1000;
-const DAY = 24 * HOUR;
-
-// ── #569: scheduling ──────────────────────────────────────────────────────────
-
-describe('cup fixture scheduling (#569)', () => {
-  // A fixed clock so the assertions are deterministic and cannot flake.
-  const now = Date.parse('2026-06-24T12:00:00Z');
-
-  it('schedules the Round of 16 in the near future, not the year-2600 calendar', () => {
-    const t = Date.parse(cupR1KickoffIso(now));
-    expect(t).toBeGreaterThan(now); // reachable: strictly after "now"
-    expect(t).toBeLessThanOrEqual(now + 7 * DAY); // inside the worker's claim horizon
-    expect(new Date(cupR1KickoffIso(now)).getUTCFullYear()).toBe(2026); // real year, not 2600
-  });
-
-  it('schedules each later round within the claim horizon of its completion', () => {
-    const t = Date.parse(cupNextRoundKickoffIso(now));
-    expect(t).toBeGreaterThan(now);
-    expect(t).toBeLessThanOrEqual(now + 7 * DAY);
-    expect(new Date(cupNextRoundKickoffIso(now)).getUTCFullYear()).toBe(2026);
-  });
-
-  it('is deterministic for a fixed clock (no flake)', () => {
-    expect(cupR1KickoffIso(now)).toBe(cupR1KickoffIso(now));
-    expect(cupNextRoundKickoffIso(now)).toBe(cupNextRoundKickoffIso(now));
-  });
-});
+const MINUTE = 60 * 1000;
 
 // ── #568 follow-up: season-generalised seeding ─────────────────────────────────
 
@@ -347,5 +319,60 @@ describe('seedCupCompetitions — season-generalised (#568 follow-up)', () => {
     const result = await seedCupCompetitions(db as never, SEASON_ID);
     expect(result.celestial.competitionId).toBe('cup-celestial-fresh');
     expect(result.solarShield.competitionId).toBe('cup-shield-fresh');
+  });
+});
+
+// ── Scheduling: the First Round at the matchday time ──────────────────────────
+
+describe('cup First Round kickoffs (matchday time, 12:00 UTC)', () => {
+  /** Inserted First Round rows of one cup, in kickoff order. */
+  function kickoffs(state: MockState, cupId: string): string[] {
+    return (state.inserted['matches'] ?? [])
+      .filter((m) => m['competition_id'] === cupId)
+      .map((m) => String(m['scheduled_at']))
+      .sort();
+  }
+
+  it('plays the First Round on the next matchday, staggered, the two cups interleaved', async () => {
+    // The last league match of the season finishes at 13:20 UTC.
+    const now = Date.parse('2026-12-22T13:20:00Z');
+    const { db, state } = makeMock(buildSeason({}));
+    await seedCupCompetitions(db as never, SEASON_ID, now);
+
+    expect(kickoffs(state, 'cup-celestial-fresh')).toEqual([
+      '2026-12-23T12:00:00.000Z',
+      '2026-12-23T12:15:00.000Z',
+      '2026-12-23T12:30:00.000Z',
+      '2026-12-23T12:45:00.000Z',
+    ]);
+    expect(kickoffs(state, 'cup-shield-fresh')).toEqual([
+      '2026-12-23T12:07:30.000Z',
+      '2026-12-23T12:22:30.000Z',
+      '2026-12-23T12:37:30.000Z',
+      '2026-12-23T12:52:30.000Z',
+    ]);
+    const rounds = new Set((state.inserted['matches'] ?? []).map((m) => m['round']));
+    expect(rounds).toEqual(new Set(['First Round']));
+  });
+
+  it('never kicks off within 6 hours of the draw', async () => {
+    // Drawn at 07:00 UTC: 12:00 the same day is only 5 hours away.
+    const late = makeMock(buildSeason({}));
+    await seedCupCompetitions(late.db as never, SEASON_ID, Date.parse('2026-12-23T07:00:00Z'));
+    expect(kickoffs(late.state, 'cup-celestial-fresh')[0]).toBe('2026-12-24T12:00:00.000Z');
+
+    // Drawn at 05:00 UTC: 12:00 the same day is 7 hours away, so it stands.
+    const early = makeMock(buildSeason({}));
+    await seedCupCompetitions(early.db as never, SEASON_ID, Date.parse('2026-12-23T05:00:00Z'));
+    expect(kickoffs(early.state, 'cup-celestial-fresh')[0]).toBe('2026-12-23T12:00:00.000Z');
+  });
+
+  it('stores the stagger and offset on the bracket so later rounds match', async () => {
+    const { db, state } = makeMock(buildSeason({}));
+    await seedCupCompetitions(db as never, SEASON_ID, Date.parse('2026-12-22T13:20:00Z'));
+    const shield = state.competitions.find((c) => c.id === 'cup-shield-fresh');
+    const bracket = shield?.bracket as { kickoff_stagger_ms?: number; kickoff_offset_ms?: number };
+    expect(bracket.kickoff_stagger_ms).toBe(15 * MINUTE);
+    expect(bracket.kickoff_offset_ms).toBe(7.5 * MINUTE);
   });
 });

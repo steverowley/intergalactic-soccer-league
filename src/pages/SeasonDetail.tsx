@@ -9,13 +9,15 @@
 //                scheduled start and end, and when the season actually
 //                started and ended, so a fan can trace its shape on the
 //                cosmic clock.
+//   II. Cups   the Celestial Cup and Solar Shield: every round from the
+//                First Round to the Final, each tie's score (and shootout
+//                when a level match went to penalties) and the champion.
+//                Omitted when the season has no cup rows.
 //   Then a tertiary "Return to the archive" link.
 //
 // DELIBERATE OMISSIONS (v1)
-//   Final standings tables and cup brackets: these would need either a
-//   backfill of historical standings into a new view or the /leagues and
-//   /cup pages accepting a `?seasonId=` parameter. Both are good follow-ups;
-//   this v1 makes archived seasons findable at all.
+//   Final standings tables: these would need a backfill of historical
+//   standings into a new view or /leagues accepting a `?seasonId=` parameter.
 //
 // On the design language since the group 4 migration (docs/design-language.md),
 // with no raw style values (scripts/designTokens.test.ts). The grey filled
@@ -33,7 +35,13 @@ import { useParams } from 'react-router-dom';
 import { space } from '../shared/design';
 import { Button, Card, FactGrid, PageHeader, PageShell, SectionHeader, StatBlock, toRoman } from '../shared/ui';
 import { usePublicReadClient } from '../shared/supabase/SupabaseProvider';
-import { getSeasonSummary, type SeasonSummary } from '../features/match';
+import {
+  getSeasonCups,
+  getSeasonSummary,
+  SeasonCupCard,
+  type SeasonCup,
+  type SeasonSummary,
+} from '../features/match';
 
 /**
  * Format an ISO timestamp as a short "12 Apr 2026" label. Returns a lone
@@ -66,6 +74,9 @@ export default function SeasonDetail() {
   // the async fetch flip it.
   const [season, setSeason] = useState<SeasonSummary | null>(null);
   const [loaded, setLoaded] = useState(() => !seasonId);
+  // The cups are a second, independent read: stored with the season they
+  // answered so a stale answer for a previous route is never shown.
+  const [cups, setCups] = useState<{ seasonId: string; cups: SeasonCup[] } | null>(null);
 
   useEffect(() => {
     if (!seasonId) return;
@@ -74,6 +85,9 @@ export default function SeasonDetail() {
       if (cancelled) return;
       setSeason(row);
       setLoaded(true);
+    });
+    getSeasonCups(publicDb, seasonId).then((list) => {
+      if (!cancelled) setCups({ seasonId, cups: list });
     });
     return () => { cancelled = true; };
   }, [publicDb, seasonId]);
@@ -96,6 +110,7 @@ export default function SeasonDetail() {
 
   // Sections are numbered in page order, from I (spec section 7).
   let n = 0;
+  const seasonCups = cups && cups.seasonId === seasonId ? cups.cups : [];
 
   return (
     <PageShell>
@@ -130,6 +145,29 @@ export default function SeasonDetail() {
               ]}
             />
           </Card>
+        </section>
+      )}
+
+      {season && seasonCups.length > 0 && (
+        <section style={{ marginTop: space[48] }}>
+          <SectionHeader index={toRoman(++n)} label="Cups" title="Celestial Cup and Solar Shield" />
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))',
+              gap: space[24],
+              alignItems: 'start',
+            }}
+          >
+            {seasonCups.map((cup) => (
+              <SeasonCupCard key={cup.id} cup={cup} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {season && (
+        <section>
           <div style={{ marginTop: space[24] }}>
             <Button variant="tertiary" to="/seasons">
               Return to the archive

@@ -64,11 +64,11 @@ export type {
 // ── Cup seeder + round advancer (DB layer) ────────────────────────────────
 export {
   seedCupCompetitions,
-  advanceCupRound,
-  CELESTIAL_CUP_COMPETITION_ID,
-  SOLAR_SHIELD_COMPETITION_ID,
+  advanceCupBracket,
 } from './api/cupSeeder';
-export type { SeedCupResult, SeedSeasonCupsResult, AdvanceCupRoundResult } from './api/cupSeeder';
+export type { SeedCupResult, SeedSeasonCupsResult, AdvanceCupResult } from './api/cupSeeder';
+export { progressBracket, playShootout } from './logic/cupProgress';
+export type { Shootout } from './logic/cupDraw';
 
 // ── Match event type (shared, engine-independent) ─────────────────────────
 // The persisted match_events shape, consumed by the interference resolver and
@@ -196,11 +196,14 @@ export type { PositionSnapshot } from './api/matchPositions';
 export { getPlayerRecentMatches, getNarrativesMentioningPlayer } from './api/playerStats';
 export type { PlayerRecentMatch, NarrativeMention } from './api/playerStats';
 
-// ── Cup bracket — listener stays, visual bracket UI removed ────────────────
-// CupBracket (visual) was removed in the 2026-05 nuke and will be rebuilt.
-// CupRoundAdvancerListener stays — pure side-effect listener that fills
-// bracket winners + inserts next-round fixtures on `match.completed`.
-export { CupRoundAdvancerListener } from './ui/CupRoundAdvancerListener';
+// ── Cup brackets ─────────────────────────────────────────────────────────
+// Brackets advance only in the match worker (advanceCupBracket after every
+// published match). The old browser CupRoundAdvancerListener was removed: it
+// knew only the Season 1 cup ids and its writes were refused by RLS anyway
+// (competitions and matches are read-only to browsers).
+export { getSeasonCups } from './api/seasonCups';
+export type { SeasonCup, SeasonCupRound, SeasonCupTie } from './api/seasonCups';
+export { SeasonCupCard } from './ui/SeasonCups';
 
 // ── Season lifecycle (Package 13) ──────────────────────────────────────────
 // Pure helpers + DB layer for the seasons.status state machine.  The match
