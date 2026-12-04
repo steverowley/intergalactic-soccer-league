@@ -61,6 +61,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database }                      from '../src/types/database';
 import { seedCupCompetitions }                from '../src/features/match/api/cupSeeder';
 import { rolloverSeason }                     from '../src/features/match/api/seasonRollover';
+import { matchdayTimeOn } from '../src/features/match/logic/matchdayTime';
 
 // ── Environment ───────────────────────────────────────────────────────────────
 
@@ -110,7 +111,8 @@ const DEFAULT_KICKOFF_STAGGER_MINUTES = 15;
  * 7 days gives operators comfortable lead time to verify the new season data
  * before the worker starts simulating.
  */
-const DEFAULT_FIRST_KICKOFF_MS = Date.now() + 7 * 24 * 60 * 60_000;
+// Default matchday 1: the league's matchday time (12:00 UTC) a week from now.
+const DEFAULT_FIRST_KICKOFF_MS = matchdayTimeOn(Date.now() + 7 * 24 * 60 * 60_000);
 
 const ARG_FROM_SEASON   = getArg('from-season');
 const ARG_CADENCE       = getArg('cadence-minutes');

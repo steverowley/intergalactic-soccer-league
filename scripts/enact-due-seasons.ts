@@ -58,6 +58,7 @@ import { transitionSeasonStatus } from '../src/features/match';
 // browser bundle. Scripts live outside src/, so the barrel-only import rule
 // doesn't apply here.
 import { rolloverSeason } from '../src/features/match/api/seasonRollover';
+import { matchdayTimeOn } from '../src/features/match/logic/matchdayTime';
 import { sweepPlayerEntities } from '../src/features/voting/api/playerEntitySweep';
 
 // ── Environment ───────────────────────────────────────────────────────────────
@@ -189,7 +190,9 @@ async function run(): Promise<void> {
 
     // 2b. Build the next season (idempotent — guards on year+1 existence).
     const rollover = await rolloverSeason(db, s.id, {
-      firstKickoffMs:   Date.now() + ROLLOVER_FIRST_KICKOFF_OFFSET_MS,
+      // Matchday 1 at the league's fixed matchday time (12:00 UTC) on the
+      // day a week from now, not at whatever minute this job happened to run.
+      firstKickoffMs:   matchdayTimeOn(Date.now() + ROLLOVER_FIRST_KICKOFF_OFFSET_MS),
       cadenceMs:        ROLLOVER_CADENCE_MS,
       kickoffStaggerMs: ROLLOVER_KICKOFF_STAGGER_MS,
     });
