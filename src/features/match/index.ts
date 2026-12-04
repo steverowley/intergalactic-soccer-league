@@ -203,6 +203,7 @@ export type { PlayerRecentMatch, NarrativeMention } from './api/playerStats';
 // (competitions and matches are read-only to browsers).
 export { getSeasonCups } from './api/seasonCups';
 export type { SeasonCup, SeasonCupRound, SeasonCupTie } from './api/seasonCups';
+export { SeasonCupCard } from './ui/SeasonCups';
 
 // ── Season lifecycle (Package 13) ──────────────────────────────────────────
 // Pure helpers + DB layer for the seasons.status state machine.  The match

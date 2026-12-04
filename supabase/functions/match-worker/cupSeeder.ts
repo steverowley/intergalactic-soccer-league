@@ -329,6 +329,11 @@ async function writeBracket(
 /**
  * Read the stored bracket JSON for a competition. Returns null if the
  * competition has not been seeded yet (bracket column is NULL).
+ *
+ * Brackets drawn before kickoffs were staggered per cup carry no
+ * `kickoff_offset_ms`; it is filled here from the cup's name (the Solar
+ * Shield sits half a stagger step after the Celestial Cup) so their later
+ * rounds still interleave instead of kicking off at the same instant.
  */
 async function readBracket(
   db: IslSupabaseClient,
@@ -336,11 +341,18 @@ async function readBracket(
 ): Promise<StoredBracket | null> {
   const { data, error } = await db
     .from('competitions')
-    .select('bracket')
+    .select('bracket, name')
     .eq('id', competitionId)
     .single();
   if (error || !data) return null;
-  return (data as { bracket?: StoredBracket | null }).bracket ?? null;
+  const row = data as { bracket?: StoredBracket | null; name?: string | null };
+  const bracket = row.bracket ?? null;
+  if (bracket && bracket.kickoff_offset_ms === undefined) {
+    bracket.kickoff_offset_ms = (row.name ?? '').includes('Shield')
+      ? CUP_KICKOFF_OFFSET_MS.shield
+      : CUP_KICKOFF_OFFSET_MS.celestial;
+  }
+  return bracket;
 }
 
 // ── Public: seed one cup ─────────────────────────────────────────────────────
