@@ -12,7 +12,7 @@
 //   Each `scheduled` row exposes a "Complete" button that opens an inline
 //   editor; submitting it calls `completeMatchManually`, which writes the
 //   final score and emits `match.completed` on the bus.  The standard
-//   listeners (`WagerSettlementListener`, `CupRoundAdvancerListener`,
+//   listeners (`WagerSettlementListener`,
 //   `RefereeNarrativeListener`, `MemoryWriteListener`) handle the
 //   downstream effects.  Keeping this UI inside the row keeps the causal
 //   chain ("this scheduled match → those two numbers → settle wagers")

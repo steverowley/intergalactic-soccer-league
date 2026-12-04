@@ -4,8 +4,8 @@
 // Solar Shield. This module is the bridge between league standings and a
 // playable knockout: it queries standings, applies the 1..12 seeding rule,
 // runs `drawSingleElim()` to build the bracket, persists the JSON to
-// `competitions.bracket`, inserts the Round 1 fixtures, and (later) advances
-// the bracket as each match completes.
+// `competitions.bracket`, inserts the First Round fixtures, and (later)
+// advances the bracket as each match completes, through to the Final.
 //
 // SEEDING RULE (deterministic across the 4 leagues):
 //   For each league, the top finisher is seeded ahead of the runner-up, etc.
@@ -15,21 +15,26 @@
 //   This produces a stable seed list of length 12 (Celestial: positions 1–3
 //   per league; Shield: 4th–6th per league).
 //
-// DB WRITES:
-//   1. UPDATE competitions SET bracket = <full JSON>, status = 'active'
-//   2. INSERT INTO matches (...) for every Round 1 match where both teams are
-//      known. Later rounds are inserted by `advanceCupRound` as winners
-//      emerge — the matches table has a UNIQUE(competition_id,
-//      home_team_id, away_team_id) constraint, so we can't pre-insert TBD
-//      placeholder rows.
-//   3. INSERT INTO competition_teams (...) for all 12 qualifiers, with
+// DB WRITES (seeding):
+//   1. INSERT INTO matches (...) the First Round fixtures, in one insert, at
+//      the next matchday time (12:00 UTC) with the in-round stagger. Later
+//      rounds are inserted by `advanceCupBracket` as winners emerge: the
+//      matches table has a UNIQUE(competition_id, home_team_id, away_team_id)
+//      index, so TBD placeholder rows cannot be pre-inserted.
+//   2. INSERT INTO competition_teams (...) for all 12 qualifiers, with
 //      `seeding` set to their bracket seed.
-//   4. UPDATE competitions.bracket with `match_db_id` filled in for each
-//      inserted match (so advanceCupRound can find them later).
+//   3. UPDATE competitions SET bracket = <full JSON with match ids>,
+//      status = 'active'.
 //
-// IDEMPOTENCY: Re-running on a competition that already has a bracket is a
-// no-op (returns immediately). Match inserts use ON CONFLICT DO NOTHING via
-// the existing UNIQUE constraint, so repeated runs are safe.
+// ADVANCING: `advanceCupBracket` runs the pure `progressBracket`
+// (logic/cupProgress.ts) over the stored bracket and every match row of the
+// cup: it decides finished ties (a level match by a seeded penalty shootout),
+// creates the fixtures now ready, and on the Final records the champion and
+// sets the competition to 'completed'.
+//
+// IDEMPOTENCY: Re-seeding a competition that already has a bracket is a no-op.
+// Advancing works from every row of the cup, adopts existing fixtures and
+// never re-decides a tie, so repeated or missed runs converge.
 
 import type { IslSupabaseClient } from '@shared/supabase/client';
 import type { Json, TablesUpdate } from '@/types/database';
@@ -37,8 +42,14 @@ import {
   drawSingleElim,
   type BracketTeam,
   type StoredBracket,
-  type StoredBracketMatch,
 } from '../logic/cupDraw';
+import {
+  CUP_KICKOFF_STAGGER_MS,
+  progressBracket,
+  type CupMatchRow,
+  type DecidedTie,
+  type PendingCupFixture,
+} from '../logic/cupProgress';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -57,37 +68,16 @@ import {
  */
 const LEAGUE_ID_ORDER = ['rocky-inner', 'gas-giants', 'outer-reaches', 'kuiper-belt'] as const;
 
-/** Cup competition UUIDs from migration 0012 (Season 1). */
-export const CELESTIAL_CUP_COMPETITION_ID = '20000000-0000-0000-0000-000000000002';
-export const SOLAR_SHIELD_COMPETITION_ID = '20000000-0000-0000-0000-000000000003';
-
 /**
- * Real-time delay from cup seeding to the Round-of-16 kickoff. Cups are seeded
- * the instant the league season flips to 'voting', so anchoring kickoffs to
- * seed-time — NOT an in-universe calendar date — keeps every fixture inside the
- * worker's `scheduled_at <= now()` claim horizon. (#569: 2600-dated fixtures
- * were unreachable forever, freezing both cups at the Round of 16.) 24h lets the
- * final standings settle before the knockout begins.
+ * Offset of each cup's kickoffs after the matchday time. The Celestial Cup
+ * starts on the matchday time and the Solar Shield half a stagger step later,
+ * so the two cups' ties interleave (one kickoff every 7.5 minutes) the way the
+ * four leagues interleave theirs, instead of two sims starting at once.
  */
-const CUP_R1_OFFSET_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Real-time gap between successive cup rounds. Each later round is scheduled
- * relative to NOW the moment the prior round completes (advanceCupRound), so it
- * is always reachable. 24h tracks the league's roughly-daily matchday cadence,
- * so a cup plays out over a few days instead of stalling for in-universe weeks.
- */
-const ROUND_INTERVAL_MS = 24 * 60 * 60 * 1000;
-
-/** R16 kickoff ISO for a cup seeded at `nowMs` (seed-time + the R1 offset). */
-export function cupR1KickoffIso(nowMs: number): string {
-  return new Date(nowMs + CUP_R1_OFFSET_MS).toISOString();
-}
-
-/** Next-round kickoff ISO, one cadence-interval after `nowMs` (round-completion time). */
-export function cupNextRoundKickoffIso(nowMs: number): string {
-  return new Date(nowMs + ROUND_INTERVAL_MS).toISOString();
-}
+const CUP_KICKOFF_OFFSET_MS = {
+  celestial: 0,
+  shield: Math.floor(CUP_KICKOFF_STAGGER_MS / 2),
+} as const;
 
 // ── Standings query ──────────────────────────────────────────────────────────
 
@@ -250,48 +240,60 @@ function buildQualifierSeeding(
 
 // ── Match insertion ──────────────────────────────────────────────────────────
 
+/** The `matches` columns `progressBracket` reads. */
+const CUP_MATCH_COLUMNS =
+  'id, home_team_id, away_team_id, home_score, away_score, status, scheduled_at, sim_seed';
+
 /**
- * Insert one cup match row and return its DB UUID.
- * Returns null on conflict (already exists) or any insert failure.
+ * Read every match row of one cup competition (at most 11 for a 12-club cup)
+ * in a single query. Returns null on error so the caller skips this pass
+ * rather than act on a partial picture.
  */
-async function insertCupMatch(
+async function readCupMatches(
   db: IslSupabaseClient,
   competitionId: string,
-  homeTeamId: string,
-  awayTeamId: string,
-  roundName: string,
-  scheduledAtIso: string,
-): Promise<string | null> {
+): Promise<CupMatchRow[] | null> {
   const { data, error } = await db
     .from('matches')
-    .insert({
-      competition_id: competitionId,
-      home_team_id: homeTeamId,
-      away_team_id: awayTeamId,
-      round: roundName,
-      status: 'scheduled',
-      scheduled_at: scheduledAtIso,
-    })
-    .select('id')
-    .single();
-
+    .select(CUP_MATCH_COLUMNS)
+    .eq('competition_id', competitionId);
   if (error) {
-    // ON CONFLICT: row already exists. Look it up so the bracket JSON can
-    // still record its match_db_id for advanceCupRound's lookups.
-    if (error.code === '23505') {
-      const { data: existing } = await db
-        .from('matches')
-        .select('id')
-        .eq('competition_id', competitionId)
-        .eq('home_team_id', homeTeamId)
-        .eq('away_team_id', awayTeamId)
-        .single();
-      return (existing as { id: string } | null)?.id ?? null;
-    }
-    console.warn(`[insertCupMatch] failed (${homeTeamId} vs ${awayTeamId}):`, error.message);
+    console.warn(`[readCupMatches] ${competitionId} failed:`, error.message);
     return null;
   }
-  return (data as { id: string } | null)?.id ?? null;
+  return (data ?? []) as unknown as CupMatchRow[];
+}
+
+/**
+ * Insert the fixtures `progressBracket` asked for, in ONE insert, and return
+ * the new rows. A conflict (the pair already exists: a concurrent run got
+ * there first) or any other failure returns [] and is healed by the caller's
+ * re-read: `progressBracket` adopts an existing row for a known pair.
+ */
+async function insertCupFixtures(
+  db: IslSupabaseClient,
+  competitionId: string,
+  fixtures: readonly PendingCupFixture[],
+): Promise<CupMatchRow[]> {
+  if (fixtures.length === 0) return [];
+  const { data, error } = await db
+    .from('matches')
+    .insert(
+      fixtures.map((f) => ({
+        competition_id: competitionId,
+        home_team_id: f.home_team_id,
+        away_team_id: f.away_team_id,
+        round: f.round_name,
+        status: 'scheduled',
+        scheduled_at: f.scheduled_at,
+      })),
+    )
+    .select(CUP_MATCH_COLUMNS);
+  if (error) {
+    console.warn(`[insertCupFixtures] ${competitionId} failed:`, error.message);
+    return [];
+  }
+  return (data ?? []) as unknown as CupMatchRow[];
 }
 
 /**
@@ -320,19 +322,23 @@ async function insertCompetitionTeams(
 // ── Bracket persistence ──────────────────────────────────────────────────────
 
 /**
- * Write the full bracket JSON + status update to the competitions row.
+ * Write the full bracket JSON (and optionally a new status) to the
+ * competitions row.
+ *
+ * @param status  'active' when seeding, 'completed' once the champion is
+ *                known, null to leave the status alone.
  */
 async function writeBracket(
   db: IslSupabaseClient,
   competitionId: string,
   bracket: StoredBracket,
-  setActive: boolean,
+  status: 'active' | 'completed' | null,
 ): Promise<void> {
   // Typed as the generated Update row rather than Record<string, unknown>:
   // supabase-js 2.118 rejects excess/loose properties on update payloads, so an
   // index-signature object no longer satisfies it.
   const update: TablesUpdate<'competitions'> = { bracket: bracket as unknown as Json };
-  if (setActive) update.status = 'active';
+  if (status !== null) update.status = status;
   const { error } = await db.from('competitions').update(update).eq('id', competitionId);
   if (error) {
     console.warn(`[writeBracket] ${competitionId} failed:`, error.message);
@@ -381,12 +387,17 @@ export interface SeedCupResult {
  * @param qualifiers     Pre-seeded BracketTeam list, length up to 16.
  * @param drawSeedSalt   Salt string for `drawSingleElim()` determinism.
  *                       Recommended: `${seasonId}:celestial` etc.
+ * @param kickoffOffsetMs  This cup's offset after the matchday time.
+ * @param nowMs          Current time (ms); the First Round is played on the
+ *                       next matchday at least CUP_MIN_LEAD_MS away.
  */
 async function seedOneCup(
   db: IslSupabaseClient,
   competitionId: string,
   qualifiers: BracketTeam[],
   drawSeedSalt: string,
+  kickoffOffsetMs: number,
+  nowMs: number,
 ): Promise<SeedCupResult> {
   if (qualifiers.length < 2) {
     return {
@@ -407,38 +418,31 @@ async function seedOneCup(
     };
   }
 
-  // Pure draw — yields full StoredBracket with TBD slots in later rounds.
-  const bracket = drawSingleElim(drawSeedSalt, qualifiers);
+  // Pure draw: yields full StoredBracket with TBD slots in later rounds. The
+  // kickoff stagger and this cup's offset are stored with it so every later
+  // round is scheduled the same way.
+  const drawn = drawSingleElim(drawSeedSalt, qualifiers);
+  drawn.kickoff_stagger_ms = CUP_KICKOFF_STAGGER_MS;
+  drawn.kickoff_offset_ms = kickoffOffsetMs;
 
-  // Insert Round 1 matches: any match where BOTH teams are already known.
-  // Later-round matches stay TBD until advanceCupRound creates them.
-  const r1 = bracket.rounds[0];
-  const r1KickoffIso = cupR1KickoffIso(Date.now());
-
-  if (r1) {
-    for (const m of r1.matches) {
-      if (m.home_team_id !== null && m.away_team_id !== null) {
-        const id = await insertCupMatch(
-          db,
-          competitionId,
-          m.home_team_id,
-          m.away_team_id,
-          r1.name,
-          r1KickoffIso,
-        );
-        m.match_db_id = id;
-      }
-    }
-  }
+  // The progress rule lists the First Round fixtures (both clubs known, no
+  // row yet) with their matchday kickoffs; insert them in one go, then run it
+  // again over the inserted rows so the bracket records their ids.
+  const first = progressBracket(drawn, [], nowMs);
+  const inserted = await insertCupFixtures(db, competitionId, first.fixtures);
+  const rows = inserted.length === first.fixtures.length
+    ? inserted
+    : (await readCupMatches(db, competitionId)) ?? inserted;
+  const { bracket } = progressBracket(first.bracket, rows, nowMs);
 
   await insertCompetitionTeams(db, competitionId, qualifiers);
-  await writeBracket(db, competitionId, bracket, /* setActive */ true);
+  await writeBracket(db, competitionId, bracket, 'active');
 
   return {
     competitionId,
     status: 'seeded',
     qualifiers: qualifiers.length,
-    round1Matches: r1?.matches.filter((m) => m.match_db_id !== null).length ?? 0,
+    round1Matches: bracket.rounds[0]?.matches.filter((m) => m.match_db_id !== null).length ?? 0,
   };
 }
 
@@ -578,10 +582,12 @@ function unresolvedCupResult(): SeedCupResult {
  *
  * @param db        Injected Supabase client.
  * @param seasonId  Season UUID (used to resolve competitions + as the draw salt).
+ * @param nowMs     Current time (ms); injectable for tests.
  */
 export async function seedCupCompetitions(
   db: IslSupabaseClient,
   seasonId: string,
+  nowMs: number = Date.now(),
 ): Promise<SeedSeasonCupsResult> {
   // Resolve THIS season's league competitions (in canonical order) and pull
   // their standings in parallel, preserving the resolved order.
@@ -603,157 +609,83 @@ export async function seedCupCompetitions(
 
   const [celestial, solarShield] = await Promise.all([
     celestialId !== null
-      ? seedOneCup(db, celestialId, celestialQualifiers, `${seasonId}:celestial`)
+      ? seedOneCup(db, celestialId, celestialQualifiers, `${seasonId}:celestial`, CUP_KICKOFF_OFFSET_MS.celestial, nowMs)
       : Promise.resolve(unresolvedCupResult()),
     shieldId !== null
-      ? seedOneCup(db, shieldId, solarShieldQualifiers, `${seasonId}:shield`)
+      ? seedOneCup(db, shieldId, solarShieldQualifiers, `${seasonId}:shield`, CUP_KICKOFF_OFFSET_MS.shield, nowMs)
       : Promise.resolve(unresolvedCupResult()),
   ]);
 
   return { celestial, solarShield };
 }
 
-// ── advanceCupRound ──────────────────────────────────────────────────────────
+// ── advanceCupBracket ────────────────────────────────────────────────────────
 
-/**
- * After a cup match completes, this function:
- *   1. Locates the match in the stored bracket via `match_db_id`.
- *   2. Sets `winner_team_id` on that StoredBracketMatch.
- *   3. Looks at the next-round match it feeds (via the `from_round` /
- *      `from_slot` references in subsequent matches).
- *   4. Substitutes the winner into the next match's home or away slot.
- *   5. If the next match now has BOTH teams known, inserts it into the
- *      `matches` table and records its `match_db_id` in the bracket.
- *   6. Persists the updated bracket JSON back to `competitions.bracket`.
- *
- * No-op if the completed match isn't a cup match (returns null) or if the
- * bracket is already the Final (no next match to update).
- *
- * @param db              Injected Supabase client.
- * @param competitionId   Cup competition UUID.
- * @param matchId         UUID of the just-completed match.
- * @param winnerTeamId    Slug of the winning team.
- * @returns               Result describing what was advanced, or null if no
- *                        action was taken.
- */
-export interface AdvanceCupRoundResult {
-  /** The competition this match belongs to. */
+/** What one advance pass did to a cup. */
+export interface AdvanceCupResult {
+  /** The cup competition. */
   competitionId: string;
-  /** The match that was completed (input echo). */
-  completedMatchId: string;
-  /** Round number containing the completed match. */
-  completedRound: number;
-  /** The next-round match's slot, or null if no next round. */
-  nextMatchSlot: number | null;
-  /** UUID of the next-round match if it was just created, else null. */
-  nextMatchId: string | null;
-  /** True if the next round match already had a DB row. */
-  nextMatchAlreadyExisted: boolean;
+  /** Ties decided in this pass (score or penalties). */
+  decided: DecidedTie[];
+  /** Fixtures created in this pass. */
+  fixturesCreated: number;
+  /** The cup winner once the Final is decided, else null. */
+  championTeamId: string | null;
 }
 
-export async function advanceCupRound(
+/**
+ * Move one cup forward from the truth in the database: call after any cup
+ * match completes (the match worker does, for every published match).
+ *
+ *   1. Reads the stored bracket and every match row of the competition (two
+ *      small queries, however many ties are pending).
+ *   2. Runs the pure `progressBracket`: decides finished ties (a level match
+ *      goes to a seeded penalty shootout), slots winners forward and lists
+ *      the fixtures now ready, each at its matchday kickoff.
+ *   3. Inserts those fixtures in ONE insert and records their ids.
+ *   4. Writes the bracket back; once the Final is decided it also records
+ *      the champion and flips the competition to 'completed'.
+ *
+ * Idempotent and self-healing: a tie keeps its first decision, an existing
+ * fixture is adopted rather than recreated, and a pass that was missed (a
+ * crash, a lost write) is caught up by the next one, because each pass works
+ * from every row of the cup rather than from the single match that finished.
+ *
+ * @param db             Injected Supabase client (service role in the worker).
+ * @param competitionId  The finished match's competition.
+ * @param nowMs          Current time (ms); injectable for tests.
+ * @returns              What changed, or null when the competition has no
+ *                       bracket (a league match) or a read failed.
+ */
+export async function advanceCupBracket(
   db: IslSupabaseClient,
   competitionId: string,
-  matchId: string,
-  winnerTeamId: string,
-): Promise<AdvanceCupRoundResult | null> {
-  const bracket = await readBracket(db, competitionId);
-  if (!bracket) return null;
+  nowMs: number = Date.now(),
+): Promise<AdvanceCupResult | null> {
+  const stored = await readBracket(db, competitionId);
+  if (!stored) return null;
+  const rows = await readCupMatches(db, competitionId);
+  if (!rows) return null;
 
-  // ── Locate the completed match in the bracket ────────────────────────────
-  let completedRound = -1;
-  let completedMatch: StoredBracketMatch | null = null;
-  for (const round of bracket.rounds) {
-    for (const m of round.matches) {
-      if (m.match_db_id === matchId) {
-        completedRound = round.round_number;
-        completedMatch = m;
-        break;
-      }
-    }
-    if (completedMatch) break;
+  const first = progressBracket(stored, rows, nowMs);
+  const inserted = await insertCupFixtures(db, competitionId, first.fixtures);
+  let allRows = [...rows, ...inserted];
+  if (inserted.length !== first.fixtures.length) {
+    // A conflict or failure: re-read so any row a concurrent run created is
+    // adopted; anything still missing is created by the next pass.
+    allRows = (await readCupMatches(db, competitionId)) ?? allRows;
   }
-  if (!completedMatch || completedRound < 0) return null;
+  const done = progressBracket(first.bracket, allRows, nowMs);
 
-  // Mark the winner. Idempotent — overwriting with the same value is harmless.
-  completedMatch.winner_team_id = winnerTeamId;
-
-  // ── Find the next-round match this winner feeds ──────────────────────────
-  // The next-round match has either home_from_round/slot or
-  // away_from_round/slot pointing at (completedRound, completedMatch.slot).
-  const nextRoundIndex = bracket.rounds.findIndex((r) => r.round_number === completedRound + 1);
-  if (nextRoundIndex === -1) {
-    // Final completed — write back and return.
-    await writeBracket(db, competitionId, bracket, /* setActive */ false);
-    return {
-      competitionId,
-      completedMatchId: matchId,
-      completedRound,
-      nextMatchSlot: null,
-      nextMatchId: null,
-      nextMatchAlreadyExisted: false,
-    };
+  const changed = JSON.stringify(done.bracket) !== JSON.stringify(stored);
+  if (changed) {
+    await writeBracket(db, competitionId, done.bracket, done.championTeamId ? 'completed' : null);
   }
-
-  const nextRound = bracket.rounds[nextRoundIndex]!;
-  const nextMatch = nextRound.matches.find(
-    (m) =>
-      (m.home_from_round === completedRound && m.home_from_slot === completedMatch!.slot) ||
-      (m.away_from_round === completedRound && m.away_from_slot === completedMatch!.slot),
-  );
-
-  if (!nextMatch) {
-    // Should not happen for a well-formed bracket, but be safe.
-    await writeBracket(db, competitionId, bracket, /* setActive */ false);
-    return null;
-  }
-
-  // ── Slot the winner into the next match ──────────────────────────────────
-  if (
-    nextMatch.home_from_round === completedRound &&
-    nextMatch.home_from_slot === completedMatch.slot
-  ) {
-    nextMatch.home_team_id = winnerTeamId;
-  } else {
-    nextMatch.away_team_id = winnerTeamId;
-  }
-
-  // ── If both teams in the next match are now known, insert it ─────────────
-  let nextMatchId: string | null = nextMatch.match_db_id;
-  let nextMatchAlreadyExisted = nextMatch.match_db_id !== null;
-
-  if (
-    nextMatch.home_team_id !== null &&
-    nextMatch.away_team_id !== null &&
-    nextMatch.match_db_id === null
-  ) {
-    // Schedule the next round one cadence-interval from NOW (the moment this
-    // round completed), so the fixture is always within the worker's claim
-    // horizon — never an absolute in-universe date that drifts unreachable (#569).
-    const kickoff = cupNextRoundKickoffIso(Date.now());
-
-    const insertedId = await insertCupMatch(
-      db,
-      competitionId,
-      nextMatch.home_team_id,
-      nextMatch.away_team_id,
-      nextRound.name,
-      kickoff,
-    );
-    nextMatch.match_db_id = insertedId;
-    nextMatchId = insertedId;
-    nextMatchAlreadyExisted = false;
-  }
-
-  // ── Persist bracket changes ──────────────────────────────────────────────
-  await writeBracket(db, competitionId, bracket, /* setActive */ false);
 
   return {
     competitionId,
-    completedMatchId: matchId,
-    completedRound,
-    nextMatchSlot: nextMatch.slot,
-    nextMatchId,
-    nextMatchAlreadyExisted,
+    decided: first.decided,
+    fixturesCreated: inserted.length,
+    championTeamId: done.championTeamId,
   };
 }

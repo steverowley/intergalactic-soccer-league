@@ -1761,21 +1761,18 @@ async function finalizeDueMatches(): Promise<number> {
     }
 
     // Advance the cup bracket if this match belonged to one.  A no-op for
-    // league matches (their competition has no bracket).  Draws are logged but
-    // skipped — extra-time / penalty resolution is not yet simulated, so a
-    // drawn cup match leaves the bracket frozen until a future slice resolves
-    // the tie.  Sequential by construction: the finalizer loop is serial, so
-    // two ties in the same competition never read-modify-write the bracket
-    // concurrently.
+    // league matches (their competition has no bracket).  A level cup match
+    // is settled by a seeded penalty shootout outside the engine (see
+    // cupProgress.ts); the published 90-minute score is left as it is.
+    // Sequential by construction: the finalizer loop is serial, so two ties in
+    // the same competition never read-modify-write the bracket concurrently,
+    // and each pass works from every row of the cup, so a missed pass is
+    // caught up by the next.
     try {
       await maybeAdvanceCupBracket(
         supabase,
         m.id as string,
         (m.competition_id as string) ?? null,
-        m.home_team_id as string,
-        m.away_team_id as string,
-        homeScore,
-        awayScore,
       );
     } catch (err) {
       console.warn(`[match-worker] maybeAdvanceCupBracket threw for ${m.id}:`, (err as Error)?.message ?? err);

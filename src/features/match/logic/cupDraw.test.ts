@@ -153,7 +153,7 @@ describe('drawSingleElim — 12 teams (Celestial Cup / Solar Shield)', () => {
     expect(totalPlayableMatches(bracket)).toBe(11);
   });
 
-  it('has 4 rounds: Round of 16 (4), QF (4), SF (2), Final (1)', () => {
+  it('has 4 rounds: First Round (4), QF (4), SF (2), Final (1)', () => {
     expect(bracket.rounds).toHaveLength(4);
     expect(bracket.rounds[0]!.matches).toHaveLength(4);
     expect(bracket.rounds[1]!.matches).toHaveLength(4);
@@ -162,7 +162,7 @@ describe('drawSingleElim — 12 teams (Celestial Cup / Solar Shield)', () => {
   });
 
   it('round names are correct', () => {
-    expect(bracket.rounds[0]!.name).toBe('Round of 16');
+    expect(bracket.rounds[0]!.name).toBe('First Round');
     expect(bracket.rounds[1]!.name).toBe('Quarter Final');
     expect(bracket.rounds[2]!.name).toBe('Semi Final');
     expect(bracket.rounds[3]!.name).toBe('Final');

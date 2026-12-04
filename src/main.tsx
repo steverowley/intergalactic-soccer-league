@@ -68,7 +68,6 @@ import { AuthProvider }     from './features/auth';
 // SupabaseProvider (they call useSupabase()) but OUTSIDE the Router (so a
 // route transition mid-settlement / mid-enactment doesn't cancel them).
 //
-// CupRoundAdvancerListener     — `match.completed` → fill bracket + insert next-round fixture
 // RefereeNarrativeListener     — `match.completed` → write the named-referee narrative
 // MemoryWriteListener          — `match.completed` / `season.ended` /
 //                                 `architect.intervened` → append structured
@@ -90,7 +89,6 @@ import { AuthProvider }     from './features/auth';
 //                                match-worker (service-role only — #557); the
 //                                listener and its `authenticated` settle_wager
 //                                grant were removed.
-import { CupRoundAdvancerListener } from './features/match';
 import { RefereeNarrativeListener } from './features/entities';
 import { MemoryWriteListener }      from './features/agents';
 
@@ -215,7 +213,6 @@ createRoot(document.getElementById('root')!).render(
       <SupabaseProvider client={supabaseClient} publicClient={publicReadClient}>
         {/* Listeners mounted before AuthProvider so they're alive for the
             entire session, including the moment auth state changes. */}
-        <CupRoundAdvancerListener />
         {/* SeasonEnactmentListener removed in #372 — enactment now runs only
             via the admin-triggered path (no per-browser race). */}
         <RefereeNarrativeListener />

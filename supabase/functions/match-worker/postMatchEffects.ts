@@ -31,7 +31,7 @@
 // deno-lint-ignore-file no-explicit-any
 
 import { ensureFocusOptionsForSeason } from './focusOptionsGenerator.ts';
-import { seedCupCompetitions, advanceCupRound } from './cupSeeder.ts';
+import { seedCupCompetitions, advanceCupBracket } from './cupSeeder.ts';
 
 // ── Tuning constants (KEEP IN SYNC with src/features/agents/logic/memoryWriter.ts) ──
 // Two separate runtimes, one canonical scale.  When either constant moves
@@ -565,49 +565,43 @@ export async function writeMatchCompletionMemories(
 // ── Side-effect: advance the cup bracket after a cup match completes ─────
 
 /**
- * After a match is marked `completed` by the worker, slot the winner into
- * the next-round cup bracket position if the match was part of a cup.
- * No-op for league matches (their competition has no bracket so
- * advanceCupRound's readBracket early-returns null).
+ * After a match is published as `completed`, move its cup forward: decide
+ * every finished tie (a level one by a seeded penalty shootout, see
+ * cupProgress.ts), create the fixtures now ready at the next matchday time,
+ * and once the Final is decided record the champion and complete the cup.
  *
- * Draws have no winner in single-elimination knockout football; in the
- * absence of an engine extra-time / penalty-shootout path, we log a
- * warning and leave the bracket untouched so a future extra-time slice
- * can resolve the tie without losing the match data.
+ * A no-op for league matches: their competition has no bracket, so
+ * advanceCupBracket returns null after one small read. Cost per call is
+ * fixed (bracket read, cup matches read, at most one insert, one update),
+ * whatever the number of pending ties.
  *
- * @param db              Supabase service-role client.
- * @param matchId         UUID of the just-completed match.
- * @param competitionId   The match's competition (may belong to a league).
- * @param homeTeamId      Match's home team slug.
- * @param awayTeamId      Match's away team slug.
- * @param homeScore       Final home goals.
- * @param awayScore       Final away goals.
+ * The 90-minute score is never changed: wagers settle on it as before, and
+ * the shootout lives in the bracket JSON for the site to show.
+ *
+ * @param db             Supabase service-role client.
+ * @param matchId        UUID of the just-completed match (for logging).
+ * @param competitionId  The match's competition (may belong to a league).
  */
 export async function maybeAdvanceCupBracket(
   db: any,
   matchId: string,
   competitionId: string | null,
-  homeTeamId: string,
-  awayTeamId: string,
-  homeScore: number,
-  awayScore: number,
 ): Promise<void> {
   if (!competitionId) return;
-
-  if (homeScore === awayScore) {
-    console.warn(`[maybeAdvanceCupBracket] match ${matchId} ended in a draw; bracket left untouched (extra-time/penalties not yet simulated)`);
-    return;
-  }
-  const winnerTeamId = homeScore > awayScore ? homeTeamId : awayTeamId;
-
   try {
-    const result = await advanceCupRound(db, competitionId, matchId, winnerTeamId);
-    if (result) {
-      if (result.nextMatchId && !result.nextMatchAlreadyExisted) {
-        console.log(`[maybeAdvanceCupBracket] R${result.completedRound} match ${matchId} → scheduled next-round match ${result.nextMatchId} (slot ${result.nextMatchSlot})`);
-      } else if (result.nextMatchSlot === null) {
-        console.log(`[maybeAdvanceCupBracket] Final completed for cup ${competitionId}; winner=${winnerTeamId}`);
-      }
+    const result = await advanceCupBracket(db, competitionId);
+    if (!result) return;
+    for (const tie of result.decided) {
+      const how = tie.shootout
+        ? `on penalties ${tie.shootout.home}-${tie.shootout.away}`
+        : 'in normal time';
+      console.log(`[maybeAdvanceCupBracket] ${tie.round_name} ${tie.match_id} won by ${tie.winner_team_id} ${how}`);
+    }
+    if (result.fixturesCreated > 0) {
+      console.log(`[maybeAdvanceCupBracket] cup ${competitionId}: scheduled ${result.fixturesCreated} fixture(s) after match ${matchId}`);
+    }
+    if (result.championTeamId) {
+      console.log(`[maybeAdvanceCupBracket] cup ${competitionId} complete; champion=${result.championTeamId}`);
     }
   } catch (e) {
     console.warn(`[maybeAdvanceCupBracket] advance failed for match ${matchId}:`, e);
